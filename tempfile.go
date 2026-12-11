@@ -299,24 +299,34 @@ func NewPendingFile(path string, opts ...Option) (*PendingFile, error) {
 		return nil, err
 	}
 
-	if cfg.chmod != nil {
-		if fi, err := f.Stat(); err != nil {
-			return nil, err
-		} else if fi.Mode()&os.ModePerm != *cfg.chmod {
-			if err := f.Chmod(*cfg.chmod); err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	return &PendingFile{
+	t := &PendingFile{
 		File:           f,
 		path:           cfg.path,
 		replaceOnClose: cfg.renameOnClose,
 		root:           cfg.root,
 		tmpname:        tmpname,
-	}, nil
+	}
+
+	if cfg.chmod != nil {
+		if fi, err := fileStat(f); err != nil {
+			_ = t.Cleanup() // Report the original error, not a cleanup failure.
+			return nil, err
+		} else if fi.Mode()&os.ModePerm != *cfg.chmod {
+			if err := fileChmod(f, *cfg.chmod); err != nil {
+				_ = t.Cleanup() // Report the original error, not a cleanup failure.
+				return nil, err
+			}
+		}
+	}
+
+	return t, nil
 }
+
+// fileStat and fileChmod are variables so that tests can make them fail.
+var (
+	fileStat  = (*os.File).Stat
+	fileChmod = (*os.File).Chmod
+)
 
 // Symlink wraps os.Symlink, replacing an existing symlink with the same name
 // atomically (os.Symlink fails when newname already exists, at least on Linux).

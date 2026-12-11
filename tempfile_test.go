@@ -571,3 +571,65 @@ func TestTempFileNoCommitRoot(t *testing.T) {
 		t.Errorf("Read unexpected content %q from %q, want %q", string(got), pathExisting, want)
 	}
 }
+
+func TestPendingFileCreationCleanupOnError(t *testing.T) {
+	withUmask(t, 0o077)
+	errInjected := errors.New("injected error")
+	for _, tc := range []struct {
+		name  string
+		stat  func(*os.File) (os.FileInfo, error)
+		chmod func(*os.File, os.FileMode) error
+	}{
+		{
+			name: "stat fails",
+			stat: func(*os.File) (os.FileInfo, error) { return nil, errInjected },
+		},
+		{
+			name:  "chmod fails",
+			chmod: func(*os.File, os.FileMode) error { return errInjected },
+		},
+	} {
+		for _, useRoot := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/root=%v", tc.name, useRoot), func(t *testing.T) {
+				if tc.stat != nil {
+					orig := fileStat
+					fileStat = tc.stat
+					t.Cleanup(func() { fileStat = orig })
+				}
+				if tc.chmod != nil {
+					orig := fileChmod
+					fileChmod = tc.chmod
+					t.Cleanup(func() { fileChmod = orig })
+				}
+
+				dir := t.TempDir()
+				path := filepath.Join(dir, "foo.txt")
+				// 0o644 differs from the 0o600 the file is created with
+				// under umask 0o077, so Chmod is reached.
+				opts := []Option{WithTempDir(dir), WithStaticPermissions(0o644)}
+				if useRoot {
+					root, err := os.OpenRoot(dir)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer root.Close()
+					path = "foo.txt"
+					opts = []Option{WithRoot(root), WithStaticPermissions(0o644)}
+				}
+
+				pf, err := NewPendingFile(path, opts...)
+				if !errors.Is(err, errInjected) {
+					t.Fatalf("NewPendingFile() = %v, %v; want error %v", pf, err, errInjected)
+				}
+
+				entries, err := os.ReadDir(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, e := range entries {
+					t.Errorf("temporary file %q left behind", e.Name())
+				}
+			})
+		}
+	}
+}
